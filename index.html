@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SI 光ケーブル規格値計算</title>
+  <meta name="theme-color" content="#12324a">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header class="app-header">
+  <h1>SI 光ケーブル規格値計算</h1>
+  <p>SI専用 / 双方向測定 / OCRなし / オフラインPWA</p>
+</header>
+
+<nav class="bottom-nav" aria-label="画面切替">
+  <button type="button" class="nav-btn active" data-screen="calcScreen">計算</button>
+  <button type="button" class="nav-btn" data-screen="historyScreen">履歴</button>
+  <button type="button" class="nav-btn" data-screen="settingsScreen">設定</button>
+</nav>
+
+<main class="app-main">
+  <section id="calcScreen" class="screen active">
+    <form id="calcForm" class="card">
+      <h2>基本情報</h2>
+
+      <div class="grid two">
+        <label>
+          現場名
+          <input id="siteName" type="text" placeholder="例：〇〇ビル">
+        </label>
+
+        <label>
+          区間名
+          <input id="sectionName" type="text" placeholder="始端・遠端から自動生成">
+          <span class="hint">始端盤名・遠端盤名を入れると自動生成。手修正もできます。</span>
+        </label>
+      </div>
+
+      <div class="grid two">
+        <label>
+          始端盤名
+          <input id="startPanel" type="text" placeholder="例：MDF">
+        </label>
+
+        <label>
+          遠端盤名
+          <input id="endPanel" type="text" placeholder="例：IDF">
+        </label>
+      </div>
+
+      <div class="grid two">
+        <label>
+          始端レングスマーク m
+          <input id="startLm" type="number" inputmode="decimal" step="0.001" placeholder="例：1000">
+        </label>
+
+        <label>
+          遠端レングスマーク m
+          <input id="endLm" type="number" inputmode="decimal" step="0.001" placeholder="例：1100">
+        </label>
+      </div>
+
+      <h2>SI規格</h2>
+
+      <div class="grid two">
+        <label>
+          SI規格名
+          <select id="siStandard">
+            <option value="S01-L2">S01-L2</option>
+            <option value="DL-72">DL-72</option>
+            <option value="DLC-L2">DLC-L2</option>
+            <option value="CF">CF系(圧着)</option>
+          </select>
+        </label>
+
+        <label>
+          波長
+          <input id="wavelength" type="text" value="850nm" readonly>
+        </label>
+      </div>
+
+      <div class="grid two">
+        <label>
+          コネクタ数
+          <input id="connectorCount" type="number" inputmode="numeric" min="0" step="1" value="2">
+          <span class="hint">規格値計算用。初期値2個。固定ではありません。</span>
+        </label>
+      </div>
+
+      <h2>測定設定</h2>
+
+      <div class="grid two">
+        <label>
+          芯数
+          <input id="coreCount" type="number" inputmode="numeric" min="2" max="288" step="2" value="2">
+          <span class="hint">2芯で1行。例：2芯=1行、4芯=2行、6芯=3行。</span>
+        </label>
+
+        <label>
+          始点校正値 dB
+          <input id="startCalibration" type="number" inputmode="decimal" step="0.001" placeholder="例：0.00">
+          <span class="hint">記録用のみ。計算・判定には使用しません。</span>
+        </label>
+      </div>
+
+      <div class="grid two">
+        <label>
+          終点校正値 dB
+          <input id="endCalibration" type="number" inputmode="decimal" step="0.001" placeholder="例：0.00">
+          <span class="hint">記録用のみ。計算・判定には使用しません。</span>
+        </label>
+      </div>
+
+      <label>
+        区間メモ
+        <textarea id="memo" rows="3" placeholder="任意メモ"></textarea>
+      </label>
+
+      <div id="errorBox" class="error-box hidden"></div>
+
+      <div class="actions sticky-actions">
+        <button type="button" id="calculateBtn" class="primary">規格値を計算</button>
+        <button type="reset" class="secondary">入力リセット</button>
+      </div>
+    </form>
+
+    <section id="resultCard" class="card hidden">
+      <h2>計算結果</h2>
+      <div id="resultSummary"></div>
+      <div id="detailBreakdown" class="breakdown"></div>
+    </section>
+
+    <section id="measureCard" class="card hidden">
+      <h2>双方向測定値入力</h2>
+      <p class="hint">2芯で1行。両方向とも規格値以内ならOK、どちらか片方でも超過ならNGです。校正値は記録表示のみです。</p>
+      <div id="measureRows"></div>
+      <div class="actions sticky-actions">
+        <button type="button" id="saveBtn" class="primary">履歴に保存</button>
+        <button type="button" id="cancelEditBtn" class="secondary hidden">編集をキャンセル</button>
+      </div>
+    </section>
+  </section>
+
+  <section id="historyScreen" class="screen">
+    <section class="card">
+      <h2>履歴</h2>
+      <div class="actions">
+        <button type="button" id="exportCsvBtn" class="secondary">全履歴CSV出力</button>
+        <button type="button" id="downloadJsonBtn" class="secondary">JSONバックアップ</button>
+        <button type="button" id="importJsonBtn" class="secondary">JSON読込</button>
+        <button type="button" id="clearAllBtn" class="danger">全履歴削除</button>
+        <input id="importJsonFile" type="file" accept="application/json" class="hidden">
+      </div>
+      <div id="historyList" class="history-list"></div>
+    </section>
+  </section>
+
+  <section id="settingsScreen" class="screen">
+    <section class="card">
+      <h2>SIマスター</h2>
+      <p class="hint">規格値は小数第1位まで切り捨て。測定値・校正値は小数第2位まで表示します。</p>
+      <pre id="masterPreview" class="code-preview"></pre>
+    </section>
+  </section>
+</main>
+
+<script src="./app.js"></script>
+</body>
+</html>

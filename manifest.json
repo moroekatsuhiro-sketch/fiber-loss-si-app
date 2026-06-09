@@ -1,0 +1,25 @@
+{
+  "name": "SI 光ケーブル規格値計算",
+  "short_name": "SI規格値",
+  "description": "SI光ケーブルの双方向測定、校正値記録、規格値計算、履歴編集、CSV出力をオフラインで行うPWAです。",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#eef3f6",
+  "theme_color": "#12324a",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

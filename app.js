@@ -1,4 +1,5 @@
-const STORAGE_KEY = "fiberLossSiBidirectionalCalibrationRecordsV1";
+const STORAGE_KEY = "fiberLossSiWorkNoRecordsV1";
+const DRAFT_KEY = "fiberLossSiWorkNoDraftV1";
 
 const siMaster = {
   "S01-L2": {
@@ -37,8 +38,27 @@ const siMaster = {
 let latestCalculation = null;
 let editingRecordId = null;
 let measurementDraft = [];
+let isRestoringDraft = false;
+let suppressDraftSave = false;
 
 const $ = (id) => document.getElementById(id);
+
+const previewLabels = {
+  workNo: "工事番号",
+  siteName: "現場名",
+  sectionName: "区間名",
+  startPanel: "始端盤名",
+  endPanel: "遠端盤名",
+  startLm: "始端レングスマーク",
+  endLm: "遠端レングスマーク",
+  siStandard: "SI規格名",
+  wavelength: "波長",
+  connectorCount: "コネクタ数",
+  coreCount: "芯数",
+  startCalibration: "始点校正値",
+  endCalibration: "終点校正値",
+  memo: "区間メモ"
+};
 
 document.addEventListener("DOMContentLoaded", () => {
   initNavigation();
@@ -47,6 +67,10 @@ document.addEventListener("DOMContentLoaded", () => {
   generateMeasurementRows(false);
   renderHistory();
   $("masterPreview").textContent = JSON.stringify(siMaster, null, 2);
+  setupInputPreviewForAllFields();
+  if ($("inputPreview")) document.body.appendChild($("inputPreview"));
+  bindViewportPreviewReposition();
+  restoreDraftIfNeeded();
   registerServiceWorker();
 });
 
@@ -66,39 +90,68 @@ function switchScreen(screenId) {
 
 function initEvents() {
   ["startPanel", "endPanel"].forEach((id) => {
-    $(id).addEventListener("input", updateAutoSectionName);
+    $(id).addEventListener("input", () => {
+      updateAutoSectionName();
+      saveDraftSoon();
+    });
+  });
+
+  $("workNo").addEventListener("input", () => {
+    $("workNo").value = $("workNo").value.replace(/\D/g, "").slice(0, 5);
+    saveDraftSoon();
+    updatePreviewForActiveElement();
   });
 
   $("sectionName").addEventListener("input", () => {
     $("sectionName").dataset.manual = "true";
+    saveDraftSoon();
   });
 
   $("siStandard").addEventListener("change", () => {
     updateStandardView();
     clearCalculationOnly();
+    saveDraftSoon();
+    updatePreviewForActiveElement();
   });
 
   ["startLm", "endLm", "connectorCount"].forEach((id) => {
-    $(id).addEventListener("input", clearCalculationOnly);
-    $(id).addEventListener("change", clearCalculationOnly);
+    $(id).addEventListener("input", () => {
+      clearCalculationOnly();
+      saveDraftSoon();
+    });
+    $(id).addEventListener("change", () => {
+      clearCalculationOnly();
+      saveDraftSoon();
+    });
+  });
+
+  ["siteName", "memo"].forEach((id) => {
+    $(id).addEventListener("input", saveDraftSoon);
   });
 
   ["startCalibration", "endCalibration"].forEach((id) => {
-    $(id).addEventListener("input", updateSummary);
+    $(id).addEventListener("input", () => {
+      updateSummary();
+      saveDraftSoon();
+      updatePreviewForActiveElement();
+    });
     $(id).addEventListener("blur", () => {
       formatCalibrationInput($(id));
       updateSummary();
+      saveDraftSoon();
     });
   });
 
   $("coreCount").addEventListener("input", () => {
     generateMeasurementRows(true);
     clearCalculationOnly();
+    saveDraftSoon();
   });
   $("coreCount").addEventListener("change", () => {
     normalizeCoreCountInput();
     generateMeasurementRows(true);
     clearCalculationOnly();
+    saveDraftSoon();
   });
 
   $("calculateBtn").addEventListener("click", handleCalculate);
@@ -110,8 +163,14 @@ function initEvents() {
   $("importJsonBtn").addEventListener("click", () => $("importJsonFile").click());
   $("importJsonFile").addEventListener("change", importJsonBackup);
 
+  $("closeReportBtn")?.addEventListener("click", closeReportModal);
+  $("printReportBtn")?.addEventListener("click", () => window.print());
+
   $("calcForm").addEventListener("reset", () => {
-    setTimeout(resetStateAfterFormReset, 0);
+    setTimeout(() => {
+      localStorage.removeItem(DRAFT_KEY);
+      resetStateAfterFormReset();
+    }, 0);
   });
 }
 
@@ -136,6 +195,19 @@ function normalizeCoreCountInput() {
   $("coreCount").value = value;
 }
 
+function formatWorkNo(raw) {
+  const digits = String(raw || "").replace(/\D/g, "").slice(0, 5);
+  return digits.length === 5 ? `K-${digits}` : "";
+}
+
+function validateWorkNo() {
+  const value = $("workNo").value.trim();
+  if (!/^\d{5}$/.test(value)) {
+    throw new Error("工事番号はK-を除いた数字5桁で入力してください。例：26001");
+  }
+  return value;
+}
+
 function getNumber(id, label, min = null) {
   const raw = $(id).value;
   const value = Number(raw);
@@ -156,6 +228,7 @@ function getOptionalNumber(id) {
 }
 
 function getBaseInput() {
+  const workNo = validateWorkNo();
   const startLm = getNumber("startLm", "始端レングスマーク");
   const endLm = getNumber("endLm", "遠端レングスマーク");
   const lengthM = Math.abs(endLm - startLm);
@@ -170,6 +243,8 @@ function getBaseInput() {
   }
 
   return {
+    workNo,
+    workNoDisplay: formatWorkNo(workNo),
     siteName: $("siteName").value.trim(),
     sectionName: $("sectionName").value.trim(),
     startPanel: $("startPanel").value.trim(),
@@ -228,6 +303,10 @@ function calculateSi(input) {
 
 function handleCalculate() {
   try {
+    // 規格値を再計算しても測定値は消さない。
+    // 先に現在の測定値を必ず退避する。
+    measurementDraft = mergeRows(measurementDraft, collectFormRows());
+
     normalizeCoreCountInput();
     formatCalibrationInput($("startCalibration"));
     formatCalibrationInput($("endCalibration"));
@@ -235,6 +314,7 @@ function handleCalculate() {
     generateMeasurementRows(true);
     renderCalculation(latestCalculation);
     updateJudgements();
+    saveDraftSoon();
   } catch (error) {
     latestCalculation = null;
     renderError(error.message);
@@ -258,6 +338,7 @@ function renderCalculation(calc) {
   `;
 
   const rows = [
+    ["工事番号", calc.workNoDisplay],
     ["ケーブル長", `${formatNumber(calc.lengthM, 3)} m / ${formatNumber(calc.lengthKm, 6)} km`],
     ["SI規格", calc.standardName],
     ["計算", calc.formulaNote],
@@ -283,16 +364,28 @@ function renderError(message) {
   $("errorBox").classList.remove("hidden");
   $("errorBox").textContent = message;
   $("resultCard").classList.add("hidden");
-  $("measureCard").classList.add("hidden");
+
+  const hasRows = collectFormRows().some((row) => row.startToEnd !== "" || row.endToStart !== "" || row.lineMemo);
+  if (!hasRows) {
+    $("measureCard").classList.add("hidden");
+  }
 }
 
 function clearCalculationOnly() {
   latestCalculation = null;
   $("resultCard").classList.add("hidden");
+
+  // 規格条件を変更しても測定値そのものは保持する。
+  measurementDraft = mergeRows(measurementDraft, collectFormRows());
+
   document.querySelectorAll("[data-result]").forEach((badge) => {
     badge.className = "badge pending";
     badge.textContent = "未判定";
   });
+
+  const hasRows = measurementDraft.some((row) => row.startToEnd !== "" || row.endToStart !== "" || row.lineMemo);
+  if (hasRows) $("measureCard").classList.remove("hidden");
+
   updateSummary();
 }
 
@@ -317,14 +410,21 @@ function getDraftRow(pairNo, oldRows) {
 }
 
 function generateMeasurementRows(keepValues) {
-  if (keepValues) rememberCurrentRows();
-  else measurementDraft = [];
+  if (keepValues && !isRestoringDraft) {
+    measurementDraft = mergeRows(measurementDraft, collectFormRows());
+  } else if (!keepValues) {
+    measurementDraft = [];
+  }
 
   let coreCount = Math.floor(Number($("coreCount").value || 2));
   if (!Number.isFinite(coreCount) || coreCount < 2) coreCount = 2;
   if (coreCount > 288) coreCount = 288;
 
-  const pairCount = Math.ceil(coreCount / 2);
+  const requestedPairCount = Math.ceil(coreCount / 2);
+  const existingMaxPair = keepValues && measurementDraft.length
+    ? Math.max(...measurementDraft.map((row) => Number(row.pairNo) || 0))
+    : 0;
+  const pairCount = keepValues ? Math.max(requestedPairCount, existingMaxPair) : requestedPairCount;
   const oldRows = keepValues ? measurementDraft : [];
   const rows = [];
 
@@ -369,17 +469,29 @@ function generateMeasurementRows(keepValues) {
   `;
 
   document.querySelectorAll(".measure-start-end,.measure-end-start").forEach((input) => {
-    input.addEventListener("input", updateJudgements);
+    input.addEventListener("focus", () => showPreviewForElement(input));
+    input.addEventListener("input", () => {
+      updateJudgements();
+      saveDraftSoon();
+      updatePreviewForActiveElement();
+    });
     input.addEventListener("blur", () => {
       formatMeasuredInput(input);
       updateJudgements();
+      saveDraftSoon();
     });
   });
 
   document.querySelectorAll(".memo-input").forEach((input) => {
-    input.addEventListener("input", updateSummary);
+    input.addEventListener("focus", () => showPreviewForElement(input));
+    input.addEventListener("input", () => {
+      updateSummary();
+      saveDraftSoon();
+      updatePreviewForActiveElement();
+    });
   });
 
+  setupInputPreviewForAllFields();
   updateJudgements();
   updateSummary();
 }
@@ -472,10 +584,10 @@ function updateSummary() {
     setSummaryCell(pairNo, "standardValue", standardDisplay);
     setSummaryCell(pairNo, "startCalibration", startCalibrationDisplay);
     setSummaryCell(pairNo, "endCalibration", endCalibrationDisplay);
+    setSummaryCell(pairNo, "memo", memo);
 
     const standardCell = document.querySelector(`[data-standard="${pairNo}"]`);
     if (standardCell) standardCell.textContent = standardDisplay;
-    setSummaryCell(pairNo, "memo", memo);
 
     const resultCell = document.querySelector(`[data-summary-cell="${pairNo}-result"]`);
     if (resultCell) {
@@ -549,6 +661,7 @@ function handleSave() {
     saveRecords(records);
     cancelEditMode(false);
     renderHistory();
+    localStorage.removeItem(DRAFT_KEY);
     alert("履歴を更新しました。");
     return;
   }
@@ -556,6 +669,7 @@ function handleSave() {
   records.unshift(record);
   saveRecords(records);
   renderHistory();
+  localStorage.removeItem(DRAFT_KEY);
   alert("履歴に保存しました。");
 }
 
@@ -571,6 +685,18 @@ function saveRecords(records) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
 }
 
+function groupRecordsByWorkNo(records) {
+  const groups = new Map();
+
+  records.forEach((record) => {
+    const key = record.workNoDisplay || formatWorkNo(record.workNo) || "工事番号未設定";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(record);
+  });
+
+  return groups;
+}
+
 function renderHistory() {
   const list = $("historyList");
   const records = loadRecords();
@@ -581,33 +707,43 @@ function renderHistory() {
   }
 
   list.innerHTML = "";
+  const groups = groupRecordsByWorkNo(records);
 
-  records.forEach((record) => {
-    const okCount = record.pairs.filter((pair) => pair.result === "OK").length;
-    const ngCount = record.pairs.filter((pair) => pair.result === "NG").length;
-    const pendingCount = record.pairs.filter((pair) => pair.result === "未判定").length;
+  groups.forEach((groupRecords, groupName) => {
+    const groupEl = document.createElement("section");
+    groupEl.className = "history-group";
+    groupEl.innerHTML = `<div class="history-group-title">工事番号：${escapeHtml(groupName)}（${groupRecords.length}件）</div>`;
 
-    const item = document.createElement("article");
-    item.className = "history-item";
-    item.innerHTML = `
-      <div class="history-title">${escapeHtml(record.sectionName || "区間名なし")}</div>
-      <div class="history-meta">
-        ${formatDateTime(record.savedAt)} / ${escapeHtml(record.standardName)} ${escapeHtml(String(record.wavelength))}nm /
-        規格値 ${escapeHtml(record.displayStandardValue)}dB /
-        芯数 ${escapeHtml(String(record.coreCount))} /
-        校正値 ${formatCalibrationDisplay(record.startCalibration)} / ${formatCalibrationDisplay(record.endCalibration)} /
-        OK ${okCount} / NG ${ngCount} / 未判定 ${pendingCount}
-      </div>
-      <div class="history-detail">
-        ${renderHistoryDetail(record)}
-      </div>
-    `;
+    groupRecords.forEach((record) => {
+      const okCount = record.pairs.filter((pair) => pair.result === "OK").length;
+      const ngCount = record.pairs.filter((pair) => pair.result === "NG").length;
+      const pendingCount = record.pairs.filter((pair) => pair.result === "未判定").length;
 
-    item.querySelector(".edit-record-btn").addEventListener("click", () => startEditRecord(record.id));
-    item.querySelector(".delete-record-btn").addEventListener("click", () => deleteRecord(record.id));
-    item.querySelector(".export-record-csv-btn").addEventListener("click", () => exportRecordCsv(record.id));
+      const item = document.createElement("article");
+      item.className = "history-item";
+      item.innerHTML = `
+        <div class="history-title">${escapeHtml(record.sectionName || "区間名なし")}</div>
+        <div class="history-meta">
+          ${formatDateTime(record.savedAt)} / ${escapeHtml(record.standardName)} ${escapeHtml(String(record.wavelength))}nm /
+          規格値 ${escapeHtml(record.displayStandardValue)}dB /
+          芯数 ${escapeHtml(String(record.coreCount))} /
+          校正値 ${formatCalibrationDisplay(record.startCalibration)} / ${formatCalibrationDisplay(record.endCalibration)} /
+          OK ${okCount} / NG ${ngCount} / 未判定 ${pendingCount}
+        </div>
+        <div class="history-detail">
+          ${renderHistoryDetail(record)}
+        </div>
+      `;
 
-    list.appendChild(item);
+      item.querySelector(".edit-record-btn").addEventListener("click", () => startEditRecord(record.id));
+      item.querySelector(".delete-record-btn").addEventListener("click", () => deleteRecord(record.id));
+      item.querySelector(".export-record-csv-btn").addEventListener("click", () => exportRecordCsv(record.id));
+      item.querySelector(".show-report-btn").addEventListener("click", () => showRecordReport(record.id));
+
+      groupEl.appendChild(item);
+    });
+
+    list.appendChild(groupEl);
   });
 }
 
@@ -627,6 +763,7 @@ function renderHistoryDetail(record) {
 
   return `
     <div class="detail-grid">
+      <div><strong>工事番号</strong><span>${escapeHtml(record.workNoDisplay || formatWorkNo(record.workNo) || "")}</span></div>
       <div><strong>現場名</strong><span>${escapeHtml(record.siteName || "")}</span></div>
       <div><strong>SI規格</strong><span>${escapeHtml(record.standardName || "")}</span></div>
       <div><strong>始端盤名</strong><span>${escapeHtml(record.startPanel || "")}</span></div>
@@ -657,6 +794,7 @@ function renderHistoryDetail(record) {
     </div>
 
     <div class="actions">
+      <button type="button" class="secondary show-report-btn">控え表示</button>
       <button type="button" class="secondary export-record-csv-btn">この履歴をCSV出力</button>
       <button type="button" class="primary edit-record-btn">この履歴を編集</button>
       <button type="button" class="danger delete-record-btn">この履歴を削除</button>
@@ -669,7 +807,9 @@ function startEditRecord(id) {
   if (!record) return;
 
   editingRecordId = id;
+  suppressDraftSave = true;
 
+  $("workNo").value = record.workNo || "";
   $("siteName").value = record.siteName || "";
   $("sectionName").value = record.sectionName || "";
   $("sectionName").dataset.manual = "true";
@@ -698,6 +838,7 @@ function startEditRecord(id) {
   $("saveBtn").textContent = "履歴を更新";
   $("cancelEditBtn").classList.remove("hidden");
   switchScreen("calcScreen");
+  suppressDraftSave = false;
 }
 
 function cancelEditMode(showMessage = true) {
@@ -719,9 +860,86 @@ function clearAllRecords() {
   renderHistory();
 }
 
+function showRecordReport(id) {
+  const record = loadRecords().find((item) => item.id === id);
+  if (!record) return;
+
+  $("reportContent").innerHTML = renderReportSheet(record);
+  $("reportModal").classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+}
+
+function closeReportModal() {
+  $("reportModal").classList.add("hidden");
+  $("reportContent").innerHTML = "";
+  document.body.style.overflow = "";
+}
+
+function renderReportSheet(record) {
+  const workNo = record.workNoDisplay || formatWorkNo(record.workNo) || "";
+  const saved = formatDateTime(record.savedAt);
+  const updated = record.updatedAt ? formatDateTime(record.updatedAt) : "";
+
+  const pairs = (record.pairs || []).map((pair) => `
+    <div class="report-measure-card">
+      <div class="report-measure-head">
+        <strong>組No.${escapeHtml(String(pair.pairNo))}</strong>
+        <span class="badge ${resultClass(pair.result)}">${escapeHtml(pair.result || "未判定")}</span>
+      </div>
+      <div class="report-measure-grid">
+        <div><strong>始端→遠端</strong><span>${formatMeasuredValue(pair.startToEnd)} dB</span></div>
+        <div><strong>遠端→始端</strong><span>${formatMeasuredValue(pair.endToStart)} dB</span></div>
+        <div><strong>規格値</strong><span>${escapeHtml(record.displayStandardValue)} dB</span></div>
+        <div><strong>判定</strong><span>${escapeHtml(pair.result || "未判定")}</span></div>
+        <div><strong>始点校正値</strong><span>${formatCalibrationDisplay(record.startCalibration)} dB</span></div>
+        <div><strong>終点校正値</strong><span>${formatCalibrationDisplay(record.endCalibration)} dB</span></div>
+        <div><strong>メモ</strong><span>${escapeHtml(pair.lineMemo || "")}</span></div>
+      </div>
+    </div>
+  `).join("");
+
+  return `
+    <article class="report-sheet">
+      <div class="report-title">
+        <div>
+          <h2>SI 光ケーブル測定控え</h2>
+          <p class="hint">保存時点の入力結果・規格値・測定値・判定を表示しています。</p>
+        </div>
+        <div class="report-standard">
+          <div>${escapeHtml(workNo)}</div>
+          <div>規格値 ${escapeHtml(record.displayStandardValue)} dB</div>
+        </div>
+      </div>
+
+      <div class="report-info-grid">
+        <div class="report-info-item"><strong>保存日時</strong><span>${escapeHtml(saved)}</span></div>
+        <div class="report-info-item"><strong>更新日時</strong><span>${escapeHtml(updated || "-")}</span></div>
+        <div class="report-info-item"><strong>工事番号</strong><span>${escapeHtml(workNo)}</span></div>
+        <div class="report-info-item"><strong>現場名</strong><span>${escapeHtml(record.siteName || "")}</span></div>
+        <div class="report-info-item"><strong>区間名</strong><span>${escapeHtml(record.sectionName || "")}</span></div>
+        <div class="report-info-item"><strong>始端盤名</strong><span>${escapeHtml(record.startPanel || "")}</span></div>
+        <div class="report-info-item"><strong>遠端盤名</strong><span>${escapeHtml(record.endPanel || "")}</span></div>
+        <div class="report-info-item"><strong>ケーブル長</strong><span>${formatNumber(record.lengthM, 3)} m / ${formatNumber(record.lengthKm, 6)} km</span></div>
+        <div class="report-info-item"><strong>SI規格</strong><span>${escapeHtml(record.standardName || "")} / ${escapeHtml(String(record.wavelength || ""))}nm</span></div>
+        <div class="report-info-item"><strong>コネクタ数</strong><span>${escapeHtml(String(record.connectorCount ?? ""))} 個</span></div>
+        <div class="report-info-item"><strong>芯数 / 測定行数</strong><span>${escapeHtml(String(record.coreCount ?? ""))}芯 / ${escapeHtml(String(record.pairCount ?? ""))}行</span></div>
+        <div class="report-info-item"><strong>校正値</strong><span>始点 ${formatCalibrationDisplay(record.startCalibration)} dB / 終点 ${formatCalibrationDisplay(record.endCalibration)} dB</span></div>
+        <div class="report-info-item"><strong>区間メモ</strong><span>${escapeHtml(record.memo || "")}</span></div>
+      </div>
+
+      <h3>測定結果</h3>
+      <div class="report-measure-list">
+        ${pairs || '<p class="hint">測定結果はありません。</p>'}
+      </div>
+    </article>
+  `;
+}
+
+
 function buildCsvRows(records) {
   const headers = [
     "保存日時",
+    "工事番号",
     "現場名",
     "区間名",
     "始端盤名",
@@ -753,6 +971,7 @@ function buildCsvRows(records) {
     record.pairs.forEach((pair) => {
       rows.push([
         formatDateTime(record.savedAt),
+        record.workNoDisplay || formatWorkNo(record.workNo),
         record.siteName,
         record.sectionName,
         record.startPanel,
@@ -795,7 +1014,8 @@ function exportAllCsv() {
 function exportRecordCsv(id) {
   const record = loadRecords().find((item) => item.id === id);
   if (!record) return;
-  downloadCsv(buildCsvRows([record]), `fiber-loss-si-${safeFileName(record.sectionName || record.standardName)}-${dateStamp()}.csv`);
+  const name = `${record.workNoDisplay || formatWorkNo(record.workNo)}-${record.sectionName || record.standardName}`;
+  downloadCsv(buildCsvRows([record]), `fiber-loss-si-${safeFileName(name)}-${dateStamp()}.csv`);
 }
 
 function downloadCsv(rows, filename) {
@@ -813,7 +1033,7 @@ function downloadCsv(rows, filename) {
 
 function downloadJsonBackup() {
   const data = {
-    app: "fiber-loss-si-bidirectional-calibration",
+    app: "fiber-loss-si-workno-autosave-preview",
     exportedAt: new Date().toISOString(),
     records: loadRecords()
   };
@@ -868,6 +1088,300 @@ function resetStateAfterFormReset() {
   generateMeasurementRows(false);
 }
 
+function saveDraftSoon() {
+  if (suppressDraftSave || isRestoringDraft) return;
+  clearTimeout(saveDraftSoon.timer);
+  saveDraftSoon.timer = setTimeout(saveDraft, 180);
+}
+
+function saveDraft() {
+  if (suppressDraftSave || isRestoringDraft) return;
+
+  rememberCurrentRows();
+
+  const data = {
+    savedAt: new Date().toISOString(),
+    form: {
+      workNo: $("workNo").value,
+      siteName: $("siteName").value,
+      sectionName: $("sectionName").value,
+      sectionManual: $("sectionName").dataset.manual || "false",
+      startPanel: $("startPanel").value,
+      endPanel: $("endPanel").value,
+      startLm: $("startLm").value,
+      endLm: $("endLm").value,
+      standardKey: $("siStandard").value,
+      connectorCount: $("connectorCount").value,
+      coreCount: $("coreCount").value,
+      startCalibration: $("startCalibration").value,
+      endCalibration: $("endCalibration").value,
+      memo: $("memo").value
+    },
+    measurementRows: mergeRows(measurementDraft, collectFormRows()),
+    latestCalculation
+  };
+
+  localStorage.setItem(DRAFT_KEY, JSON.stringify(data));
+}
+
+function restoreDraftIfNeeded() {
+  const raw = localStorage.getItem(DRAFT_KEY);
+  if (!raw) return;
+
+  let draftData;
+  try {
+    draftData = JSON.parse(raw);
+  } catch {
+    localStorage.removeItem(DRAFT_KEY);
+    return;
+  }
+
+  const savedAt = draftData.savedAt ? formatDateTime(draftData.savedAt) : "";
+  const firstMessage = savedAt
+    ? `途中保存された入力があります。\n保存日時：${savedAt}\n\n測定値も復元できます。\n復元しますか？`
+    : "途中保存された入力があります。\n\n測定値も復元できます。\n復元しますか？";
+
+  if (confirm(firstMessage)) {
+    restoreDraft(draftData);
+    return;
+  }
+
+  const warningMessage =
+    "警告：途中入力を破棄しようとしています。\n\n" +
+    "復元しない場合、途中保存されている測定値・校正値・工事番号・入力中の内容は削除されます。\n\n" +
+    "本当に破棄しますか？";
+
+  if (confirm(warningMessage)) {
+    localStorage.removeItem(DRAFT_KEY);
+    return;
+  }
+
+  // 2回目でキャンセルした場合は安全側に倒し、復元する。
+  restoreDraft(draftData);
+}
+
+function restoreDraft(draftData) {
+  isRestoringDraft = true;
+
+  const form = draftData.form || {};
+  $("workNo").value = form.workNo || "";
+  $("siteName").value = form.siteName || "";
+  $("sectionName").value = form.sectionName || "";
+  $("sectionName").dataset.manual = form.sectionManual || "false";
+  $("startPanel").value = form.startPanel || "";
+  $("endPanel").value = form.endPanel || "";
+  $("startLm").value = form.startLm || "";
+  $("endLm").value = form.endLm || "";
+  $("siStandard").value = form.standardKey || "S01-L2";
+  updateStandardView();
+  $("connectorCount").value = form.connectorCount || "2";
+  $("coreCount").value = form.coreCount || "2";
+  $("startCalibration").value = form.startCalibration || "";
+  $("endCalibration").value = form.endCalibration || "";
+  $("memo").value = form.memo || "";
+
+  measurementDraft = Array.isArray(draftData.measurementRows)
+    ? draftData.measurementRows.map((row) => ({
+        pairNo: Number(row.pairNo),
+        startToEnd: row.startToEnd ?? "",
+        endToStart: row.endToStart ?? "",
+        lineMemo: row.lineMemo ?? ""
+      }))
+    : [];
+
+  // ここが重要：復元中は空のDOM行でmeasurementDraftを上書きしない。
+  generateMeasurementRows(true);
+  $("measureCard").classList.remove("hidden");
+
+  try {
+    latestCalculation = calculateSi(getBaseInput());
+    renderCalculation(latestCalculation);
+    generateMeasurementRows(true);
+    updateJudgements();
+  } catch {
+    latestCalculation = draftData.latestCalculation || null;
+    if (latestCalculation && latestCalculation.displayStandardValue) {
+      renderCalculation(latestCalculation);
+      generateMeasurementRows(true);
+      updateJudgements();
+    } else {
+      $("resultCard").classList.add("hidden");
+      $("measureCard").classList.remove("hidden");
+      updateSummary();
+    }
+  }
+
+  $("measureCard").classList.remove("hidden");
+  isRestoringDraft = false;
+}
+
+function setupInputPreviewForAllFields() {
+  document.querySelectorAll("input, select, textarea").forEach((el) => {
+    if (el.dataset.previewReady === "true") return;
+    if (el.type === "file") return;
+
+    el.dataset.previewReady = "true";
+
+    el.addEventListener("focus", () => showPreviewForElement(el));
+    el.addEventListener("input", () => updatePreviewForActiveElement());
+    el.addEventListener("change", () => updatePreviewForActiveElement());
+    el.addEventListener("blur", () => {
+      setTimeout(() => {
+        const active = document.activeElement;
+        if (!active || !["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)) {
+          hideInputPreview();
+        }
+      }, 130);
+    });
+  });
+}
+
+
+function positionInputPreview() {
+  const panel = $("inputPreview");
+  if (!panel || panel.classList.contains("hidden")) return;
+
+  // 現在見えている画面の上部にだけ出す。
+  // 入力欄の位置は一切見ない。入力欄も勝手にスクロールさせない。
+  const viewport = window.visualViewport;
+  const viewportTop = viewport ? viewport.offsetTop : 0;
+  const top = Math.max(8, Math.round(viewportTop + 8));
+
+  panel.style.setProperty("position", "fixed", "important");
+  panel.style.setProperty("top", `${top}px`, "important");
+  panel.style.setProperty("left", "10px", "important");
+  panel.style.setProperty("right", "10px", "important");
+  panel.style.setProperty("transform", "none", "important");
+  panel.style.setProperty("z-index", "2147483647", "important");
+  panel.style.setProperty("display", "block", "important");
+}
+
+function bindViewportPreviewReposition() {
+  const reposition = () => {
+    const panel = $("inputPreview");
+    if (!panel || panel.classList.contains("hidden")) return;
+    positionInputPreview();
+  };
+
+  window.addEventListener("scroll", reposition, { passive: true });
+  window.addEventListener("resize", reposition);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("scroll", reposition, { passive: true });
+    window.visualViewport.addEventListener("resize", reposition);
+  }
+}
+
+function showPreviewForElement(el) {
+  updateInputPreview(el);
+  const panel = $("inputPreview");
+  panel.classList.remove("hidden");
+  positionInputPreview();
+}
+
+function updatePreviewForActiveElement() {
+  const el = document.activeElement;
+  if (!el || !["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName)) return;
+  updateInputPreview(el);
+}
+
+function hideInputPreview() {
+  $("inputPreview").classList.add("hidden");
+}
+
+function updateInputPreview(el) {
+  if (!el) return;
+
+  const context = getPreviewContext(el);
+  $("previewLabel").textContent = context.label;
+  $("previewValue").textContent = context.value || "未入力";
+
+  const meta = $("previewMeta");
+  meta.innerHTML = "";
+
+  if (context.meta && context.meta.length) {
+    context.meta.forEach((item) => {
+      const span = document.createElement("span");
+      span.textContent = item.text;
+      if (item.className) span.classList.add(item.className);
+      meta.appendChild(span);
+    });
+    meta.classList.remove("hidden");
+  } else {
+    meta.classList.add("hidden");
+  }
+
+  $("inputPreview").classList.remove("hidden");
+  positionInputPreview();
+}
+
+function getPreviewContext(el) {
+  if (el.classList.contains("measure-start-end") || el.classList.contains("measure-end-start")) {
+    const pairNo = el.dataset.pair || "";
+    const direction = el.classList.contains("measure-start-end") ? "始端→遠端" : "遠端→始端";
+    const raw = el.value;
+    const number = Number(raw);
+    const value = raw !== "" && Number.isFinite(number) ? `${number.toFixed(1)} dB` : "未入力";
+    const judge = getPreviewJudgement(pairNo);
+    return {
+      label: `組No.${pairNo}　${direction}`,
+      value,
+      meta: [
+        { text: latestCalculation ? `規格値：${latestCalculation.displayStandardValue} dB` : "規格値：未計算" },
+        { text: `判定：${judge}`, className: judge === "OK" ? "preview-ok" : judge === "NG" ? "preview-ng" : "preview-pending" }
+      ]
+    };
+  }
+
+  if (el.classList.contains("memo-input")) {
+    const pairNo = el.dataset.pair || "";
+    return {
+      label: `組No.${pairNo}　メモ`,
+      value: el.value || "未入力",
+      meta: latestCalculation ? [{ text: `規格値：${latestCalculation.displayStandardValue} dB` }] : []
+    };
+  }
+
+  const id = el.id;
+  let label = previewLabels[id] || "入力値";
+  let value = el.value || "";
+
+  if (id === "workNo") {
+    value = value ? formatWorkNo(value) || value : "";
+  } else if (id === "startLm" || id === "endLm") {
+    value = value ? `${value} m` : "";
+  } else if (id === "connectorCount") {
+    value = value ? `${value} 個` : "";
+  } else if (id === "coreCount") {
+    const core = Number(value);
+    const rows = Number.isFinite(core) ? Math.ceil(core / 2) : "";
+    value = value ? `${value} 芯${rows ? ` / ${rows}行` : ""}` : "";
+  } else if (id === "startCalibration" || id === "endCalibration") {
+    const n = Number(value);
+    value = value !== "" && Number.isFinite(n) ? `${n.toFixed(1)} dB` : "";
+  } else if (id === "siStandard") {
+    const standard = siMaster[value];
+    value = standard ? standard.name : value;
+  }
+
+  const meta = [];
+  if (latestCalculation) {
+    meta.push({ text: `規格値：${latestCalculation.displayStandardValue} dB` });
+  }
+
+  return { label, value, meta };
+}
+
+function getPreviewJudgement(pairNo) {
+  if (!latestCalculation || !pairNo) return "未判定";
+  const startRaw = document.querySelector(`.measure-start-end[data-pair="${pairNo}"]`)?.value || "";
+  const endRaw = document.querySelector(`.measure-end-start[data-pair="${pairNo}"]`)?.value || "";
+  if (startRaw === "" || endRaw === "") return "未判定";
+  const startValue = Number(startRaw);
+  const endValue = Number(endRaw);
+  if (!Number.isFinite(startValue) || !Number.isFinite(endValue)) return "未判定";
+  return startValue <= latestCalculation.standardValue && endValue <= latestCalculation.standardValue ? "OK" : "NG";
+}
+
 function toNullableNumber(value) {
   if (value === "" || value === null || value === undefined) return null;
   const number = Number(value);
@@ -889,19 +1403,19 @@ function formatMeasuredValue(value) {
 function formatCalibrationInput(input) {
   if (!input || input.value === "") return;
   const value = Number(input.value);
-  if (Number.isFinite(value)) input.value = value.toFixed(2);
+  if (Number.isFinite(value)) input.value = value.toFixed(1);
 }
 
 function formatCalibrationInputValue(value) {
   if (value === "" || value === null || value === undefined) return "";
   const number = Number(value);
-  return Number.isFinite(number) ? number.toFixed(2) : "";
+  return Number.isFinite(number) ? number.toFixed(1) : "";
 }
 
 function formatCalibrationDisplay(value) {
   if (value === "" || value === null || value === undefined) return "";
   const number = Number(value);
-  return Number.isFinite(number) ? number.toFixed(2) : "";
+  return Number.isFinite(number) ? number.toFixed(1) : "";
 }
 
 function formatNumber(value, digits) {

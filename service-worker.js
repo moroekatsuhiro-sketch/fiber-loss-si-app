@@ -1,10 +1,10 @@
-const CACHE_NAME = "fiber-loss-si-bidirectional-calibration-v2";
+const CACHE_NAME = "fiber-loss-si-workno-autosave-preview-v10";
 
 const ASSETS = [
   "./",
   "./index.html",
-  "./style.css",
-  "./app.js",
+  "./style.css?v=fix9",
+  "./app.js?v=fix9",
   "./manifest.json",
   "./icon-192.png",
   "./icon-512.png"

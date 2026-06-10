@@ -6,13 +6,20 @@
   <title>SI 光ケーブル規格値計算</title>
   <meta name="theme-color" content="#12324a">
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=fix9">
 </head>
 <body>
 <header class="app-header">
   <h1>SI 光ケーブル規格値計算</h1>
-  <p>SI専用 / 双方向測定 / OCRなし / オフラインPWA</p>
+  <p>SI専用 / 双方向測定 / 工事番号管理 / オフラインPWA</p>
 </header>
+
+<div id="inputPreview" class="input-preview hidden" aria-live="polite">
+  <div class="preview-kicker">入力中</div>
+  <div id="previewLabel" class="preview-label">--</div>
+  <div id="previewValue" class="preview-value">未入力</div>
+  <div id="previewMeta" class="preview-meta hidden"></div>
+</div>
 
 <nav class="bottom-nav" aria-label="画面切替">
   <button type="button" class="nav-btn active" data-screen="calcScreen">計算</button>
@@ -27,35 +34,43 @@
 
       <div class="grid two">
         <label>
+          工事番号
+          <input id="workNo" type="text" inputmode="numeric" maxlength="5" pattern="[0-9]{5}" placeholder="例：26001">
+          <span class="hint">K-を除いた数字5桁を入力。表示・履歴・CSVでは K-26001 形式になります。</span>
+        </label>
+
+        <label>
           現場名
           <input id="siteName" type="text" placeholder="例：〇〇ビル">
         </label>
+      </div>
 
+      <div class="grid two">
         <label>
           区間名
           <input id="sectionName" type="text" placeholder="始端・遠端から自動生成">
           <span class="hint">始端盤名・遠端盤名を入れると自動生成。手修正もできます。</span>
         </label>
-      </div>
 
-      <div class="grid two">
         <label>
           始端盤名
           <input id="startPanel" type="text" placeholder="例：MDF">
         </label>
-
-        <label>
-          遠端盤名
-          <input id="endPanel" type="text" placeholder="例：IDF">
-        </label>
       </div>
 
       <div class="grid two">
         <label>
+          遠端盤名
+          <input id="endPanel" type="text" placeholder="例：IDF">
+        </label>
+
+        <label>
           始端レングスマーク m
           <input id="startLm" type="number" inputmode="decimal" step="0.001" placeholder="例：1000">
         </label>
+      </div>
 
+      <div class="grid two">
         <label>
           遠端レングスマーク m
           <input id="endLm" type="number" inputmode="decimal" step="0.001" placeholder="例：1100">
@@ -100,7 +115,7 @@
 
         <label>
           始点校正値 dB
-          <input id="startCalibration" type="number" inputmode="decimal" step="0.001" placeholder="例：0.00">
+          <input id="startCalibration" type="number" inputmode="decimal" step="0.1" placeholder="例：0.0">
           <span class="hint">記録用のみ。計算・判定には使用しません。</span>
         </label>
       </div>
@@ -108,7 +123,7 @@
       <div class="grid two">
         <label>
           終点校正値 dB
-          <input id="endCalibration" type="number" inputmode="decimal" step="0.001" placeholder="例：0.00">
+          <input id="endCalibration" type="number" inputmode="decimal" step="0.1" placeholder="例：0.0">
           <span class="hint">記録用のみ。計算・判定には使用しません。</span>
         </label>
       </div>
@@ -160,12 +175,23 @@
   <section id="settingsScreen" class="screen">
     <section class="card">
       <h2>SIマスター</h2>
-      <p class="hint">規格値は小数第1位まで切り捨て。測定値・校正値は小数第2位まで表示します。</p>
+      <p class="hint">規格値は小数第1位まで切り捨て。測定値・校正値は小数第1位まで表示します。</p>
       <pre id="masterPreview" class="code-preview"></pre>
     </section>
   </section>
 </main>
 
-<script src="./app.js"></script>
+<div id="reportModal" class="report-modal hidden" role="dialog" aria-modal="true" aria-label="履歴控え表示">
+  <div class="report-modal-bar">
+    <strong>履歴控え表示</strong>
+    <div class="report-modal-actions">
+      <button type="button" id="printReportBtn" class="secondary">印刷/PDF</button>
+      <button type="button" id="closeReportBtn" class="danger">閉じる</button>
+    </div>
+  </div>
+  <div id="reportContent" class="report-content"></div>
+</div>
+
+<script src="./app.js?v=fix9"></script>
 </body>
 </html>

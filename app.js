@@ -51,6 +51,7 @@ const previewLabels = {
   endPanel: "遠端盤名",
   startLm: "始端レングスマーク",
   endLm: "遠端レングスマーク",
+  cableLengthM: "ケーブル長",
   siStandard: "SI規格名",
   wavelength: "波長",
   connectorCount: "コネクタ数",
@@ -114,7 +115,7 @@ function initEvents() {
     updatePreviewForActiveElement();
   });
 
-  ["startLm", "endLm", "connectorCount"].forEach((id) => {
+  ["startLm", "endLm", "cableLengthM", "connectorCount"].forEach((id) => {
     $(id).addEventListener("input", () => {
       clearCalculationOnly();
       saveDraftSoon();
@@ -208,10 +209,25 @@ function validateWorkNo() {
   return value;
 }
 
+function normalizeNumericString(value) {
+  return String(value ?? "")
+    .trim()
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[．｡。]/g, ".")
+    .replace(/[，、]/g, "")
+    .replace(/[－−ー―]/g, "-");
+}
+
+function parseNumericValue(value) {
+  const normalized = normalizeNumericString(value);
+  if (normalized === "") return null;
+  const number = Number(normalized);
+  return Number.isFinite(number) ? number : null;
+}
+
 function getNumber(id, label, min = null) {
-  const raw = $(id).value;
-  const value = Number(raw);
-  if (raw === "" || !Number.isFinite(value)) {
+  const value = parseNumericValue($(id).value);
+  if (value === null) {
     throw new Error(`${label}を入力してください。`);
   }
   if (min !== null && value < min) {
@@ -221,20 +237,44 @@ function getNumber(id, label, min = null) {
 }
 
 function getOptionalNumber(id) {
-  const raw = $(id).value;
-  if (raw === "") return null;
-  const value = Number(raw);
-  return Number.isFinite(value) ? value : null;
+  return parseNumericValue($(id).value);
 }
 
 function getBaseInput() {
   const workNo = validateWorkNo();
-  const startLm = getNumber("startLm", "始端レングスマーク");
-  const endLm = getNumber("endLm", "遠端レングスマーク");
-  const lengthM = Math.abs(endLm - startLm);
+  const directLengthM = getOptionalNumber("cableLengthM");
+  const startLm = getOptionalNumber("startLm");
+  const endLm = getOptionalNumber("endLm");
 
-  if (lengthM <= 0) {
-    throw new Error("始端と遠端のレングスマークに差がありません。");
+  let lengthM;
+  let lengthSource;
+  let lengthSourceLabel;
+  let lengthMarkM = null;
+
+  if (directLengthM !== null) {
+    if (directLengthM <= 0) {
+      throw new Error("ケーブル長mは0より大きい値で入力してください。");
+    }
+    lengthM = directLengthM;
+    lengthSource = "direct";
+    lengthSourceLabel = "直接入力";
+
+    if (startLm !== null && endLm !== null) {
+      lengthMarkM = Math.abs(endLm - startLm);
+    }
+  } else {
+    if (startLm === null || endLm === null) {
+      throw new Error("ケーブル長mを直接入力するか、始端レングスマークと遠端レングスマークを入力してください。");
+    }
+
+    lengthM = Math.abs(endLm - startLm);
+    lengthSource = "lm";
+    lengthSourceLabel = "レングスマーク差分";
+    lengthMarkM = lengthM;
+
+    if (lengthM <= 0) {
+      throw new Error("始端と遠端のレングスマークに差がありません。");
+    }
   }
 
   const coreCount = Math.floor(getNumber("coreCount", "芯数", 2));
@@ -251,8 +291,12 @@ function getBaseInput() {
     endPanel: $("endPanel").value.trim(),
     startLm,
     endLm,
+    cableLengthM: directLengthM,
     lengthM,
     lengthKm: lengthM / 1000,
+    lengthSource,
+    lengthSourceLabel,
+    lengthMarkM,
     standardKey: $("siStandard").value,
     connectorCount: Math.floor(getNumber("connectorCount", "コネクタ数", 0)),
     spliceCount: 0,
@@ -264,8 +308,28 @@ function getBaseInput() {
   };
 }
 
+function truncateNumber(value, digits = 1) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return NaN;
+  const factor = 10 ** digits;
+  return Math.trunc(number * factor) / factor;
+}
+
+function formatFixedTruncated(value, digits = 1) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "";
+  return truncateNumber(number, digits).toFixed(digits);
+}
+
 function truncateToOneDecimal(value) {
-  return Math.trunc(value * 10) / 10;
+  return truncateNumber(value, 1);
+}
+
+function getMeasuredJudgeValue(value) {
+  if (value === "" || value === null || value === undefined) return null;
+  const number = parseNumericValue(value);
+  if (number === null) return null;
+  return truncateNumber(number, 1);
 }
 
 function calculateSi(input) {
@@ -297,7 +361,7 @@ function calculateSi(input) {
     connectorLossValue,
     rawStandardValue,
     standardValue,
-    displayStandardValue: standardValue.toFixed(1)
+    displayStandardValue: formatFixedTruncated(standardValue, 1)
   };
 }
 
@@ -340,6 +404,7 @@ function renderCalculation(calc) {
   const rows = [
     ["工事番号", calc.workNoDisplay],
     ["ケーブル長", `${formatNumber(calc.lengthM, 3)} m / ${formatNumber(calc.lengthKm, 6)} km`],
+    ["ケーブル長入力", calc.lengthSourceLabel || "レングスマーク差分"],
     ["SI規格", calc.standardName],
     ["計算", calc.formulaNote],
     ["af", `${formatNumber(calc.af, 6)} dB`],
@@ -551,9 +616,9 @@ function updateJudgements() {
 
       if (startRaw === "" || endRaw === "") return;
 
-      const startValue = Number(startRaw);
-      const endValue = Number(endRaw);
-      if (!Number.isFinite(startValue) || !Number.isFinite(endValue)) return;
+      const startValue = getMeasuredJudgeValue(startRaw);
+      const endValue = getMeasuredJudgeValue(endRaw);
+      if (startValue === null || endValue === null) return;
 
       if (startValue <= latestCalculation.standardValue && endValue <= latestCalculation.standardValue) {
         badge.className = "badge ok";
@@ -610,8 +675,8 @@ function setSummaryCell(pairNo, key, value) {
 
 function collectPairResults() {
   return collectFormRows().map((row) => {
-    const startToEnd = toNullableNumber(row.startToEnd);
-    const endToStart = toNullableNumber(row.endToStart);
+    const startToEnd = getMeasuredJudgeValue(row.startToEnd);
+    const endToStart = getMeasuredJudgeValue(row.endToStart);
     let result = "未判定";
 
     if (latestCalculation && startToEnd !== null && endToStart !== null) {
@@ -769,6 +834,7 @@ function renderHistoryDetail(record) {
       <div><strong>始端盤名</strong><span>${escapeHtml(record.startPanel || "")}</span></div>
       <div><strong>遠端盤名</strong><span>${escapeHtml(record.endPanel || "")}</span></div>
       <div><strong>ケーブル長</strong><span>${formatNumber(record.lengthM, 3)}m / ${formatNumber(record.lengthKm, 6)}km</span></div>
+      <div><strong>ケーブル長入力</strong><span>${escapeHtml(record.lengthSourceLabel || "レングスマーク差分")}</span></div>
       <div><strong>コネクタ数</strong><span>${escapeHtml(String(record.connectorCount))}</span></div>
       <div><strong>芯数 / 行数</strong><span>${escapeHtml(String(record.coreCount))}芯 / ${escapeHtml(String(record.pairCount))}行</span></div>
       <div><strong>校正値</strong><span>始点 ${formatCalibrationDisplay(record.startCalibration)} / 終点 ${formatCalibrationDisplay(record.endCalibration)}</span></div>
@@ -817,6 +883,7 @@ function startEditRecord(id) {
   $("endPanel").value = record.endPanel || "";
   $("startLm").value = record.startLm ?? "";
   $("endLm").value = record.endLm ?? "";
+  $("cableLengthM").value = record.cableLengthM ?? (record.lengthSource === "direct" ? record.lengthM : "");
   $("siStandard").value = record.standardKey || "S01-L2";
   updateStandardView();
   $("connectorCount").value = record.connectorCount ?? 2;
@@ -920,6 +987,7 @@ function renderReportSheet(record) {
         <div class="report-info-item"><strong>始端盤名</strong><span>${escapeHtml(record.startPanel || "")}</span></div>
         <div class="report-info-item"><strong>遠端盤名</strong><span>${escapeHtml(record.endPanel || "")}</span></div>
         <div class="report-info-item"><strong>ケーブル長</strong><span>${formatNumber(record.lengthM, 3)} m / ${formatNumber(record.lengthKm, 6)} km</span></div>
+        <div class="report-info-item"><strong>ケーブル長入力</strong><span>${escapeHtml(record.lengthSourceLabel || "レングスマーク差分")}</span></div>
         <div class="report-info-item"><strong>SI規格</strong><span>${escapeHtml(record.standardName || "")} / ${escapeHtml(String(record.wavelength || ""))}nm</span></div>
         <div class="report-info-item"><strong>コネクタ数</strong><span>${escapeHtml(String(record.connectorCount ?? ""))} 個</span></div>
         <div class="report-info-item"><strong>芯数 / 測定行数</strong><span>${escapeHtml(String(record.coreCount ?? ""))}芯 / ${escapeHtml(String(record.pairCount ?? ""))}行</span></div>
@@ -948,6 +1016,8 @@ function buildCsvRows(records) {
     "遠端LM",
     "ケーブル長m",
     "ケーブル長km",
+    "ケーブル長入力方法",
+    "レングスマーク差分m",
     "SI規格名",
     "波長",
     "コネクタ数",
@@ -980,6 +1050,8 @@ function buildCsvRows(records) {
         record.endLm,
         formatNumber(record.lengthM, 3),
         formatNumber(record.lengthKm, 6),
+        record.lengthSourceLabel || "レングスマーク差分",
+        record.lengthMarkM === null || record.lengthMarkM === undefined ? "" : formatNumber(record.lengthMarkM, 3),
         record.standardName,
         record.wavelength,
         record.connectorCount,
@@ -1110,6 +1182,7 @@ function saveDraft() {
       endPanel: $("endPanel").value,
       startLm: $("startLm").value,
       endLm: $("endLm").value,
+      cableLengthM: $("cableLengthM").value,
       standardKey: $("siStandard").value,
       connectorCount: $("connectorCount").value,
       coreCount: $("coreCount").value,
@@ -1172,6 +1245,7 @@ function restoreDraft(draftData) {
   $("endPanel").value = form.endPanel || "";
   $("startLm").value = form.startLm || "";
   $("endLm").value = form.endLm || "";
+  $("cableLengthM").value = form.cableLengthM || "";
   $("siStandard").value = form.standardKey || "S01-L2";
   updateStandardView();
   $("connectorCount").value = form.connectorCount || "2";
@@ -1319,8 +1393,8 @@ function getPreviewContext(el) {
     const pairNo = el.dataset.pair || "";
     const direction = el.classList.contains("measure-start-end") ? "始端→遠端" : "遠端→始端";
     const raw = el.value;
-    const number = Number(raw);
-    const value = raw !== "" && Number.isFinite(number) ? `${number.toFixed(1)} dB` : "未入力";
+    const number = parseNumericValue(raw);
+    const value = raw !== "" && number !== null ? `${formatFixedTruncated(number, 1)} dB` : "未入力";
     const judge = getPreviewJudgement(pairNo);
     return {
       label: `組No.${pairNo}　${direction}`,
@@ -1347,7 +1421,7 @@ function getPreviewContext(el) {
 
   if (id === "workNo") {
     value = value ? formatWorkNo(value) || value : "";
-  } else if (id === "startLm" || id === "endLm") {
+  } else if (id === "startLm" || id === "endLm" || id === "cableLengthM") {
     value = value ? `${value} m` : "";
   } else if (id === "connectorCount") {
     value = value ? `${value} 個` : "";
@@ -1356,8 +1430,8 @@ function getPreviewContext(el) {
     const rows = Number.isFinite(core) ? Math.ceil(core / 2) : "";
     value = value ? `${value} 芯${rows ? ` / ${rows}行` : ""}` : "";
   } else if (id === "startCalibration" || id === "endCalibration") {
-    const n = Number(value);
-    value = value !== "" && Number.isFinite(n) ? `${n.toFixed(1)} dB` : "";
+    const n = parseNumericValue(value);
+    value = value !== "" && n !== null ? `${formatFixedTruncated(n, 1)} dB` : "";
   } else if (id === "siStandard") {
     const standard = siMaster[value];
     value = standard ? standard.name : value;
@@ -1376,50 +1450,46 @@ function getPreviewJudgement(pairNo) {
   const startRaw = document.querySelector(`.measure-start-end[data-pair="${pairNo}"]`)?.value || "";
   const endRaw = document.querySelector(`.measure-end-start[data-pair="${pairNo}"]`)?.value || "";
   if (startRaw === "" || endRaw === "") return "未判定";
-  const startValue = Number(startRaw);
-  const endValue = Number(endRaw);
-  if (!Number.isFinite(startValue) || !Number.isFinite(endValue)) return "未判定";
+  const startValue = getMeasuredJudgeValue(startRaw);
+  const endValue = getMeasuredJudgeValue(endRaw);
+  if (startValue === null || endValue === null) return "未判定";
   return startValue <= latestCalculation.standardValue && endValue <= latestCalculation.standardValue ? "OK" : "NG";
 }
 
 function toNullableNumber(value) {
-  if (value === "" || value === null || value === undefined) return null;
-  const number = Number(value);
-  return Number.isFinite(number) ? number : null;
+  return parseNumericValue(value);
 }
 
 function formatMeasuredInput(input) {
   if (!input || input.value === "") return;
-  const value = Number(input.value);
-  if (Number.isFinite(value)) input.value = value.toFixed(1);
+  const value = parseNumericValue(input.value);
+  if (value !== null) input.value = formatFixedTruncated(value, 1);
 }
 
 function formatMeasuredValue(value) {
   if (value === "" || value === null || value === undefined) return "";
-  const number = Number(value);
-  return Number.isFinite(number) ? number.toFixed(1) : "";
+  return formatFixedTruncated(value, 1);
 }
 
 function formatCalibrationInput(input) {
   if (!input || input.value === "") return;
-  const value = Number(input.value);
-  if (Number.isFinite(value)) input.value = value.toFixed(1);
+  const value = parseNumericValue(input.value);
+  if (value !== null) input.value = formatFixedTruncated(value, 1);
 }
 
 function formatCalibrationInputValue(value) {
   if (value === "" || value === null || value === undefined) return "";
-  const number = Number(value);
-  return Number.isFinite(number) ? number.toFixed(1) : "";
+  return formatFixedTruncated(value, 1);
 }
 
 function formatCalibrationDisplay(value) {
   if (value === "" || value === null || value === undefined) return "";
-  const number = Number(value);
-  return Number.isFinite(number) ? number.toFixed(1) : "";
+  return formatFixedTruncated(value, 1);
 }
 
 function formatNumber(value, digits) {
-  return Number(value).toFixed(digits).replace(/\.?0+$/, "");
+  const formatted = formatFixedTruncated(value, digits);
+  return formatted ? formatted.replace(/\.?0+$/, "") : "";
 }
 
 function formatDateTime(iso) {

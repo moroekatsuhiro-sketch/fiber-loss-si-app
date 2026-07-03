@@ -6,7 +6,7 @@
   <title>SI 光ケーブル規格値計算</title>
   <meta name="theme-color" content="#12324a">
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./style.css?v=fix9">
+  <link rel="stylesheet" href="./style.css?v=fix10-truncate-length-input">
 </head>
 <body>
 <header class="app-header">
@@ -74,6 +74,12 @@
         <label>
           遠端レングスマーク m
           <input id="endLm" type="number" inputmode="decimal" step="0.001" placeholder="例：1100">
+        </label>
+
+        <label>
+          ケーブル長 m（直接入力）
+          <input id="cableLengthM" type="number" inputmode="decimal" step="0.001" min="0" placeholder="例：100">
+          <span class="hint">入力した場合は、始端/遠端レングスマーク差分より優先して規格値計算に使います。</span>
         </label>
       </div>
 
@@ -192,6 +198,6 @@
   <div id="reportContent" class="report-content"></div>
 </div>
 
-<script src="./app.js?v=fix9"></script>
+<script src="./app.js?v=fix10-truncate-length-input"></script>
 </body>
 </html>

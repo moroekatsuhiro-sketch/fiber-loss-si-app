@@ -1,10 +1,10 @@
-const CACHE_NAME = "fiber-loss-si-workno-autosave-preview-v10";
+const CACHE_NAME = "fiber-loss-si-workno-autosave-preview-fix10-truncate-length-input";
 
 const ASSETS = [
   "./",
   "./index.html",
-  "./style.css?v=fix9",
-  "./app.js?v=fix9",
+  "./style.css?v=fix10-truncate-length-input",
+  "./app.js?v=fix10-truncate-length-input",
   "./manifest.json",
   "./icon-192.png",
   "./icon-512.png"
